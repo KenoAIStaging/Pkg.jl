@@ -295,6 +295,57 @@ end
                 end
             end
         end
+        @testset "invalid project file of a developed package" begin
+            isolate(loaded_depot = true) do
+                mktempdir() do dir
+                    project_file = joinpath(dir, "DevedDep", "Project.toml")
+                    write_project(compat) = write(
+                        project_file, """
+                        name = "DevedDep"
+                        uuid = "3c5e3a2c-6f0b-4b8e-9d55-0d3f3c1f4976"
+                        version = "0.1.0"
+
+                        [deps]
+                        Example = "7876af07-990d-54b4-ab0e-23690620f79a"
+
+                        [compat]
+                        $compat
+                        """
+                    )
+                    mkpath(joinpath(dir, "DevedDep", "src"))
+                    write(joinpath(dir, "DevedDep", "src", "DevedDep.jl"), "module DevedDep end")
+                    write_project("Example = \"=0.5.3\"")
+                    Pkg.activate(joinpath(dir, "Project"))
+                    Pkg.develop(path = dirname(project_file))
+                    # outdated, so that `status` looks for what holds it back
+                    Pkg.add(name = "Example", version = "0.5.3")
+                    @test Pkg.is_manifest_current(Pkg.Types.Context()) === true
+
+                    sync_msg_str = r"The project dependencies or compat requirements have changed since the manifest was last resolved."
+                    for compat in (
+                            "LazyArtifacts = \"1.6\"", # not a dependency
+                            "Example = \"abc\"",
+                            "Example = 0.5", # not a string, a `TypeError`
+                            "<<<<<<< HEAD",
+                        )
+                        write_project(compat)
+                        @test Pkg.is_manifest_current(Pkg.Types.Context()) === false
+                        for mode in (Pkg.PKGMODE_PROJECT, Pkg.PKGMODE_MANIFEST), outdated in (false, true)
+                            str = sprint(io -> Pkg.status(; io, mode, outdated))
+                            @test occursin("Example v0.5.3", str)
+                            @test occursin("DevedDep v0.1.0", str) == !outdated
+                            @test occursin(sync_msg_str, str)
+                        end
+                        @test_logs (:warn, sync_msg_str) Pkg.instantiate()
+                        # needs the project file
+                        @test_throws Union{Pkg.Types.PkgError, TypeError} Pkg.resolve()
+                    end
+
+                    write_project("Example = \"=0.5.3\"")
+                    @test Pkg.is_manifest_current(Pkg.Types.Context()) === true
+                end
+            end
+        end
         @testset "project_hash for identifying out of sync manifest" begin
             isolate(loaded_depot = true) do
                 iob = IOBuffer()

@@ -4432,6 +4432,19 @@ function registered_compat(regs::Vector{Registry.RegistryInstance}, uuid::UUID, 
     return compat
 end
 
+# The project of a package tracked by path or repo, or `nothing` if its file is invalid. For
+# callers that can do without it: only a resolve has to fail when a developed package has an
+# invalid project file, not e.g. `status`.
+function try_read_project(project_file::String)
+    try
+        return read_project(project_file)
+    catch err
+        # not only `PkgError`s, a value of the wrong type can give a `TypeError`
+        err isa InterruptException && rethrow()
+        return nothing
+    end
+end
+
 # Only looks at the constraints directly on `pkg`; for what an update does, see `status_compat_info_updated`.
 function status_compat_info(pkg::PackageSpec, env::EnvCache, regs::Vector{Registry.RegistryInstance}; @nospecialize(dependents::Union{Nothing, Dict{UUID, Vector{UUID}}} = nothing))
     pkg.version isa VersionNumber || return nothing # Can happen when there is no manifest
@@ -4483,7 +4496,9 @@ function status_compat_info(pkg::PackageSpec, env::EnvCache, regs::Vector{Regist
             path = source_path(env.manifest_file, dep_pkg)
             file = path === nothing ? nothing : projectfile_path(path; strict = true)
             file === nothing && continue
-            max_version in get_compat(read_project(file), pkg.name) || push!(packages_holding_back, dep_pkg.name)
+            dep_project = try_read_project(file)
+            dep_project === nothing && continue
+            max_version in get_compat(dep_project, pkg.name) || push!(packages_holding_back, dep_pkg.name)
             continue
         end
         dep_pkg.version === nothing && continue
@@ -5083,7 +5098,9 @@ function path_deps_current(env::EnvCache)
         entry.path === nothing && continue
         project_file = projectfile_path(source_path(env.manifest_file, entry); strict = true)
         project_file === nothing && continue
-        project = read_project(project_file)
+        project = try_read_project(project_file)
+        # A resolve fails with this file, so the manifest was resolved from a different one
+        project === nothing && return false
         project.deps == entry.deps && project.weakdeps == entry.weakdeps || return false
         for (name, dep_uuid) in project.deps
             compat = get_compat_override_workspace(env, name)
