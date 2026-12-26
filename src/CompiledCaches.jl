@@ -94,8 +94,9 @@ function read_cache_header(io::IO, path::String)
     check(read(io, UInt8) == sizeof(Ptr{Cvoid}))
     # 12: Julia 1.10 to 1.13, 13: edition, 14: header flags, 15: GC ABI,
     # 16: second cache flags byte, 17 and 18: no change to the header,
-    # 19: fixed-size header (`JIHeader` in `base/loading.jl`), no `srctextpos`
-    12 <= format <= 19 || return nothing
+    # 19: fixed-size header (`JIHeader` in `base/loading.jl`), no `srctextpos`,
+    # 21: first cache flags are two bytes, LLVM options after the cache flags
+    (12 <= format <= 19 || format == 21) || return nothing
     if format >= 19
         skip(io, 1) # reserved
         header_size = read(io, UInt16)
@@ -131,7 +132,13 @@ function read_cache_header(io::IO, path::String)
     end
 
     # The part written by `write_header` in `base/loading.jl`; see `_parse_cache_header`
-    skip(io, format >= 16 ? 3 : format >= 13 ? 2 : 1) # cache flags (and edition)
+    if format >= 21
+        skip(io, 3) # cache flags
+        skip(io, read(io, Int32)) # LLVM options
+        skip(io, 1) # edition
+    else
+        skip(io, format >= 16 ? 3 : format >= 13 ? 2 : 1) # cache flags (and edition)
+    end
     modules = read_module_list(io, checksum, false)
     check(!isempty(modules))
     totbytes = read(io, Int64)
